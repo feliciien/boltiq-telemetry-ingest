@@ -2,7 +2,9 @@
 
 import argparse
 import logging
+import os
 import sys
+import time
 from pathlib import Path
 
 from ..parser.csv_parser import parse_csv
@@ -11,6 +13,10 @@ from ..validator.trade_validator import validate_trade
 from ..quarantine.manager import QuarantineManager
 from ..line_protocol.formatter import format_trade_line
 from ..influx_writer.writer import InfluxWriter
+from ..metrics import (
+    record_parse, record_validate, record_write, record_quarantine, get_metrics, get_content_type
+)
+from ..auth import auth_manager, require_auth
 
 logger = logging.getLogger(__name__)
 
@@ -28,16 +34,19 @@ def setup_logging(verbose: bool = False) -> None:
 def main() -> None:
     """Main CLI entry point."""
     parser = argparse.ArgumentParser(
-        description="Ingest trade telemetry data into InfluxDB."
+        description="Ingest trade telemetry data into InfluxDB.",
+        add_help=False  # We'll handle help manually to allow --metrics without args
     )
     parser.add_argument(
         "source",
         type=str,
+        nargs="?",  # Optional when --metrics is used
         help="Path to the source file (CSV or XLSX).",
     )
     parser.add_argument(
         "account",
         type=str,
+        nargs="?",  # Optional when --metrics is used
         help="Account identifier for the trades.",
     )
     parser.add_argument(
@@ -56,10 +65,40 @@ def main() -> None:
         action="store_true",
         help="Enable verbose logging.",
     )
+    parser.add_argument(
+        "--metrics",
+        action="store_true",
+        help="Output Prometheus metrics and exit.",
+    )
+    parser.add_argument(
+        "-h", "--help",
+        action="help",
+        help="Show this help message and exit.",
+    )
 
     args = parser.parse_args()
 
     setup_logging(args.verbose)
+
+    # Handle metrics endpoint (doesn't require source/account)
+    if args.metrics:
+        print(get_metrics().decode(), end="")
+        sys.exit(0)
+
+    # Validate required arguments for normal operation
+    if not args.source or not args.account:
+        parser.error("the following arguments are required: source, account")
+
+    # Check authentication (skip for dry-run and metrics)
+    if not args.dry_run:
+        api_key = os.getenv("BOLTIQ_API_KEY")
+        if not api_key:
+            logger.error("API key required. Set BOLTIQ_API_KEY environment variable.")
+            sys.exit(1)
+        
+        if not auth_manager.verify_key(api_key, "ingest"):
+            logger.error("Invalid or expired API key, or insufficient permissions.")
+            sys.exit(1)
 
     source_path = Path(args.source)
     if not source_path.exists():
@@ -67,19 +106,32 @@ def main() -> None:
         sys.exit(1)
 
     # Determine file type and parse
-    if source_path.suffix.lower() == ".csv":
-        trades = parse_csv(source_path)
-    elif source_path.suffix.lower() in (".xlsx", ".xls"):
-        trades = parse_xlsx(source_path)
-    else:
-        logger.error(
-            f"Unsupported file type: {source_path.suffix}. Supported types: .csv, .xlsx, .xls"
-        )
+    format_type = "csv" if source_path.suffix.lower() == ".csv" else "xlsx"
+    parse_start = time.time()
+    
+    try:
+        if source_path.suffix.lower() == ".csv":
+            trades = parse_csv(source_path)
+        elif source_path.suffix.lower() in (".xlsx", ".xls"):
+            trades = parse_xlsx(source_path)
+        else:
+            logger.error(
+                f"Unsupported file type: {source_path.suffix}. Supported types: .csv, .xlsx, .xls"
+            )
+            sys.exit(1)
+        
+        parse_duration = time.time() - parse_start
+        record_parse(format_type, True, parse_duration)
+    except Exception as e:
+        parse_duration = time.time() - parse_start
+        record_parse(format_type, False, parse_duration)
+        logger.error(f"Failed to parse file: {e}")
         sys.exit(1)
 
     logger.info(f"Parsed {len(trades)} trades from {source_path}")
 
     # Validate trades
+    validate_start = time.time()
     valid_trades = []
     invalid_trades = []
     for trade in trades:
@@ -89,6 +141,9 @@ def main() -> None:
         else:
             invalid_trades.append(result.trade)
             logger.debug(f"Invalid trade: {result.errors}")
+    
+    validate_duration = time.time() - validate_start
+    record_validate(len(valid_trades), len(invalid_trades), validate_duration)
 
     logger.info(f"Valid trades: {len(valid_trades)}, Invalid trades: {len(invalid_trades)}")
 
@@ -100,6 +155,7 @@ def main() -> None:
         logger.info(
             f"Quarantined {len(invalid_trades)} invalid trades to {quarantine_dir}"
         )
+        record_quarantine(len(invalid_trades))
 
     if not valid_trades:
         logger.warning("No valid trades to process.")
@@ -120,12 +176,17 @@ def main() -> None:
         sys.exit(0)
 
     # Write to InfluxDB
+    write_start = time.time()
     writer = InfluxWriter()
     if writer.is_enabled():
         written = writer.write_line_protocols(lines)
+        write_duration = time.time() - write_start
+        record_write(True, written, write_duration)
         logger.info(f"Successfully wrote {written} lines to InfluxDB.")
         writer.close()
     else:
+        write_duration = time.time() - write_start
+        record_write(False, 0, write_duration)
         logger.warning(
             "InfluxDB writer is not enabled. No data written. "
             "Check configuration or enable dry-run mode to see output."
