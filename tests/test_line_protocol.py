@@ -18,14 +18,14 @@ def test_format_trade_line():
         "swap_usd": 0.00,
         "magic_number": 1001
     }
-    account = "ftuk-7374"
+    account = "demo-1"
     line = format_trade_line(trade, account)
     # Check that the line contains the expected parts
     assert "trade" in line
     assert "symbol=XAUUSD" in line
     assert "direction=BUY" in line
     assert "magic_number=1001" in line
-    assert "account=ftuk-7374" in line
+    assert "account=demo-1" in line
     assert "entry_price=2354.12" in line
     assert "exit_price=2361.80" in line
     assert "lot_size=0.10" in line
@@ -55,13 +55,13 @@ def test_format_trade_line_sell():
         "swap_usd": 0.1,
         "magic_number": 2002
     }
-    account = "acg-6209"
+    account = "demo-2"
     line = format_trade_line(trade, account)
     assert "symbol=EURUSD" in line
     assert "direction=SELL" in line
     assert "magic_number=2002" in line
-    assert "account=acg-6209" in line
-    assert "entry_price=1.08" in line  # formatted to 2 decimal places
+    assert "account=demo-2" in line
+    assert "entry_price=1.085," in line  # precision is kept
     assert "exit_price=1.08" in line
     assert "lot_size=0.50" in line
     assert "pnl_usd=25.00" in line

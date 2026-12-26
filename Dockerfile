@@ -1,49 +1,19 @@
-# BoltIQ Telemetry Ingest - Dockerfile
-# Multi-stage build for minimal production image
-
-# Build stage
-FROM python:3.11-slim AS builder
-
+FROM python:3.13-slim AS test
 WORKDIR /app
-
-# Install build dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy requirements first for better caching
-COPY requirements.txt .
-RUN pip install --no-cache-dir --user -r requirements.txt
-
-# Copy source code
+COPY requirements.txt requirements-dev.txt ./
+RUN pip install --no-cache-dir -r requirements-dev.txt
 COPY boltiq_telemetry_ingest/ ./boltiq_telemetry_ingest/
 COPY tests/ ./tests/
+RUN python -m pytest -q && touch /tests-passed
 
-# Run tests in build stage
-RUN python -m pytest tests/ -v
-
-# Production stage
-FROM python:3.11-slim AS production
-
+FROM python:3.13-slim
 WORKDIR /app
-
-# Create non-root user
-RUN groupadd -r appuser && useradd -r -g appuser appuser
-
-# Copy installed packages from builder
-COPY --from=builder /root/.local /home/appuser/.local
-
-# Copy application code
-COPY --from=builder /app/boltiq_telemetry_ingest ./boltiq_telemetry_ingest
-
-# Set ownership
-RUN chown -R appuser:appuser /app
-
+# Copying this file makes the image build fail when the tests fail.
+COPY --from=test /tests-passed /tests-passed
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY boltiq_telemetry_ingest/ ./boltiq_telemetry_ingest/
+RUN useradd --system appuser
 USER appuser
-
-# Add local packages to PATH
-ENV PATH=/home/appuser/.local/bin:$PATH
-
-# Default command
 ENTRYPOINT ["python", "-m", "boltiq_telemetry_ingest.cli"]
 CMD ["--help"]

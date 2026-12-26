@@ -1,108 +1,99 @@
 # BoltIQ Telemetry Ingest
 
-Telemetry ingest module for BoltIQ — parses trade data from CSV/XLSX, validates, formats as InfluxDB line protocol, and writes to InfluxDB.
+[![tests](https://github.com/feliciien/boltiq-telemetry-ingest/actions/workflows/tests.yml/badge.svg)](https://github.com/feliciien/boltiq-telemetry-ingest/actions/workflows/tests.yml)
 
-## Features
+A small Python command-line tool that loads trade history from CSV or Excel into
+InfluxDB. It checks every trade first and sets bad rows aside with the reason, so
+one broken cell never blocks the file or slips into your statistics.
 
-- **Parse** CSV and XLSX trade files
-- **Validate** trade data with comprehensive checks
-- **Format** trades as InfluxDB line protocol
-- **Quarantine** invalid trades to timestamped JSONL/CSV files
-- **Write** to InfluxDB (optional, requires `influxdb-client` package)
-- **CLI** for easy integration into pipelines
+```
+CSV / XLSX  ->  parse  ->  validate  ->  line protocol  ->  InfluxDB
+                              |
+                              +-> quarantine (JSONL + CSV, with reasons)
+```
 
-## Installation
+## Try it in a minute
+
+No database needed. Python 3.10 or later.
 
 ```bash
+git clone https://github.com/feliciien/boltiq-telemetry-ingest.git
+cd boltiq-telemetry-ingest
 pip install -r requirements.txt
-# Optional: for InfluxDB writing
-pip install influxdb-client
+python -m boltiq_telemetry_ingest.cli tests/fixtures/sample_malformed.csv demo --dry-run --quarantine-dir quarantine
 ```
 
-## Quick Start
+The sample file has seven rows, five of them broken on purpose. Two are printed as
+line protocol and five go to `quarantine/`:
 
-```bash
-# Dry run - parse, validate, and print line protocol (no InfluxDB write)
-python -m boltiq_telemetry_ingest.cli tests/fixtures/sample_trades.csv ftuk-7374 --dry-run
+| Broken row | Reason recorded |
+|---|---|
+| Direction is `INVALID` | Field 'direction' must be either 'BUY' or 'SELL' |
+| Entry time is `invalid_time` | Field 'entry_time' must be an ISO 8601 time |
+| Entry price is `not_a_number` | Field 'entry_price' must be a number |
+| Lot size is `-0.10` | Field 'lot_size' must be non-negative; must be greater than zero |
+| Magic number is blank | Field 'magic_number' is empty or null |
 
-# With InfluxDB (requires configuration)
-export INFLUX_URL=http://localhost:8086
-export INFLUX_TOKEN=my-token
-export INFLUX_ORG=my-org
-export INFLUX_BUCKET=my-bucket
-python -m boltiq_telemetry_ingest.cli tests/fixtures/sample_trades.csv ftuk-7374
+## What it takes care of
+
+- **Precision:** prices are written in full, so EURUSD 1.08503 stays 1.08503.
+- **Time zones:** times are stored in UTC, and offsets such as `+02:00` are converted.
+- **Excel:** real date cells and CSV files saved by Excel both work.
+- **Missing values:** a blank price is rejected, never read as 0.
+- **Automation:** logs go to stderr, and the exit code is 1 if a valid trade was not written.
+- **Monitoring:** counts and durations are kept as Prometheus metrics (`--metrics`, per process).
+
+## Usage
+
 ```
-
-## CLI Usage
-
-```bash
 python -m boltiq_telemetry_ingest.cli SOURCE ACCOUNT [OPTIONS]
-
-Arguments:
-  SOURCE          Path to the source file (CSV or XLSX)
-  ACCOUNT         Account identifier for the trades
-
-Options:
-  --dry-run       Parse and format trades but do not write to InfluxDB
-  --quarantine-dir DIR  Directory to store quarantined files
-  --verbose       Enable verbose logging
 ```
 
-## Configuration
+| Option | Effect |
+|---|---|
+| `--dry-run` | Print line protocol, write nothing to InfluxDB |
+| `--quarantine-dir DIR` | Where rejected trades go (default: next to the source file) |
+| `--verbose` | More detailed logs |
+| `--metrics` | Print Prometheus metrics and exit |
 
-InfluxDB configuration via environment variables:
+To write to InfluxDB, set these variables:
 
-| Variable | Description |
-|----------|-------------|
-| `INFLUX_URL` | InfluxDB URL (e.g., `http://localhost:8086`) |
-| `INFLUX_TOKEN` | InfluxDB authentication token |
-| `INFLUX_ORG` | InfluxDB organization |
-| `INFLUX_BUCKET` | InfluxDB bucket name |
+| Variable | Content |
+|---|---|
+| `INFLUX_URL`, `INFLUX_TOKEN`, `INFLUX_ORG`, `INFLUX_BUCKET` | InfluxDB connection |
+| `BOLTIQ_API_KEYS` | Allowed keys, as `key:name:permissions`, separated by `\|` |
+| `BOLTIQ_API_KEY` | The key this run uses; it needs the `ingest` permission |
 
-## Trade Data Format
+The key check prevents accidental writes. It does not replace InfluxDB's own access control.
 
-The module expects trade data with the following fields:
+## Input columns
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `symbol` | string | Trading symbol (e.g., `XAUUSD`, `EURUSD`) |
-| `direction` | string | Trade direction: `BUY` or `SELL` |
-| `entry_time` | string | Entry timestamp (ISO 8601) |
-| `exit_time` | string | Exit timestamp (ISO 8601) |
-| `entry_price` | number | Entry price |
-| `exit_price` | number | Exit price |
-| `lot_size` | number | Lot size (must be > 0) |
-| `pnl_usd` | number | Profit/loss in USD |
-| `commission_usd` | number | Commission in USD |
-| `swap_usd` | number | Swap in USD |
-| `magic_number` | integer | Magic number (strategy identifier) |
+`symbol`, `direction` (BUY or SELL), `entry_time`, `exit_time` (ISO 8601, UTC if no
+offset is given), `entry_price`, `exit_price`, `lot_size` (above 0), `pnl_usd`,
+`commission_usd`, `swap_usd`, `magic_number` (integer that identifies the strategy).
 
-## Quarantine
-
-Invalid trades are quarantined to `<quarantine_dir>/<source_file>_<timestamp>.jsonl` and `.csv` files.
-
-## Testing
+## Tests
 
 ```bash
-# Run all tests
+pip install -r requirements-dev.txt
 python -m pytest
-
-# Run with coverage
-python -m pytest --cov=boltiq_telemetry_ingest
 ```
 
-## Architecture
+GitHub runs them on Python 3.10 and 3.13 for every push, and builds the Docker image.
+The tests use a mocked InfluxDB client, not a live database.
 
-```
-boltiq_telemetry_ingest/
-├── parser/          # CSV and XLSX parsing
-├── validator/       # Trade validation
-├── line_protocol/   # InfluxDB line protocol formatting
-├── quarantine/      # Invalid trade quarantine
-├── influx_writer/   # InfluxDB writing
-└── cli/             # Command-line interface
-```
+## Code layout
+
+| Folder | Role |
+|---|---|
+| `parser/` | Read CSV and XLSX, convert cells |
+| `validator/` | Accept or reject each trade |
+| `quarantine/` | Save rejected trades with reasons |
+| `line_protocol/` | Format for InfluxDB |
+| `influx_writer/` | Write to InfluxDB |
+| `cli/` | Command line |
 
 ## License
 
-Proprietary — BoltIQ Capital / WorkFusionApp Inc.
+Proprietary: BoltIQ Capital / WorkFusionApp, Inc. You may read the code to evaluate my work.
+Built by [Felicien Diouf](https://github.com/feliciien).

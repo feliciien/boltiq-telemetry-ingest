@@ -14,9 +14,9 @@ from ..quarantine.manager import QuarantineManager
 from ..line_protocol.formatter import format_trade_line
 from ..influx_writer.writer import InfluxWriter
 from ..metrics import (
-    record_parse, record_validate, record_write, record_quarantine, get_metrics, get_content_type
+    record_parse, record_validate, record_write, record_quarantine, get_metrics
 )
-from ..auth import auth_manager, require_auth
+from ..auth import auth_manager
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,7 @@ def setup_logging(verbose: bool = False) -> None:
     logging.basicConfig(
         level=level,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-        handlers=[logging.StreamHandler(sys.stdout)],
+        handlers=[logging.StreamHandler(sys.stderr)],
     )
 
 
@@ -139,7 +139,7 @@ def main() -> None:
         if result.is_valid:
             valid_trades.append(result.trade)
         else:
-            invalid_trades.append(result.trade)
+            invalid_trades.append({**trade, "errors": "; ".join(result.errors)})
             logger.debug(f"Invalid trade: {result.errors}")
     
     validate_duration = time.time() - validate_start
@@ -181,13 +181,18 @@ def main() -> None:
     if writer.is_enabled():
         written = writer.write_line_protocols(lines)
         write_duration = time.time() - write_start
+        writer.close()
+        failed = len(lines) - written
+        if failed:
+            record_write(False, failed, write_duration)
+            logger.error(f"Wrote {written} of {len(lines)} lines; {failed} failed.")
+            sys.exit(1)
         record_write(True, written, write_duration)
         logger.info(f"Successfully wrote {written} lines to InfluxDB.")
-        writer.close()
     else:
         write_duration = time.time() - write_start
         record_write(False, 0, write_duration)
-        logger.warning(
+        logger.error(
             "InfluxDB writer is not enabled. No data written. "
             "Check configuration or enable dry-run mode to see output."
         )
@@ -196,6 +201,7 @@ def main() -> None:
             logger.info("Line protocol lines (not written due to disabled InfluxDB):")
             for line in lines:
                 print(line)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
