@@ -2,8 +2,7 @@
 
 import csv
 import json
-import os
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -33,7 +32,7 @@ class QuarantineManager:
             return
 
         # Create a timestamp for the quarantine files
-        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         source_name = Path(source_file).stem
 
         # Define file paths

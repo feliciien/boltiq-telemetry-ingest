@@ -1,71 +1,41 @@
 """Line protocol formatter for InfluxDB."""
 
-from typing import Any, Dict
+from decimal import Decimal
+from typing import Any
+
+from ..timestamps import to_epoch_ns
 
 
-def format_trade_line(trade: Dict[str, Any], account: str) -> str:
-    """Format a trade as InfluxDB line protocol.
+def _escape_tag(value: Any) -> str:
+    """Escape the characters that separate tags in line protocol."""
+    text = str(value)
+    for char in (",", "=", " "):
+        text = text.replace(char, "\\" + char)
+    return text
 
-    Args:
-        trade: Dictionary representing a trade.
-        account: Account identifier.
 
-    Returns:
-        Line protocol string.
+def _format_float(value: float) -> str:
+    """Write a number with at least two decimals and no loss of precision."""
+    whole, _, decimals = format(Decimal(repr(float(value))), "f").partition(".")
+    return f"{whole}.{decimals.ljust(2, '0')}"
+
+
+def format_trade_line(trade: dict[str, Any], account: str) -> str:
+    """Format a valid trade as InfluxDB line protocol.
+
+    The point is timestamped with the trade's exit time. Raises ValueError if
+    that time cannot be read.
     """
-    # Measurement name
-    measurement = "trade"
-
-    # Tags (indexed fields)
-    tags = [
-        f"symbol={trade['symbol']}",
-        f"direction={trade['direction']}",
-        f"magic_number={trade['magic_number']}",
-        f"account={account}",
-    ]
-
-    # Fields (non-indexed values) - format floats with two decimal places
-    def format_float(value: float) -> str:
-        return f"{value:.2f}"
-
-    fields = [
-        f"entry_price={format_float(trade['entry_price'])}",
-        f"exit_price={format_float(trade['exit_price'])}",
-        f"lot_size={format_float(trade['lot_size'])}",
-        f"pnl_usd={format_float(trade['pnl_usd'])}",
-        f"commission_usd={format_float(trade['commission_usd'])}",
-        f"swap_usd={format_float(trade['swap_usd'])}",
-    ]
-
-    # Timestamp in nanoseconds (from exit_time)
-    # We assume exit_time is in ISO format
-    timestamp = _parse_timestamp(trade["exit_time"])
-
-    # Build line protocol
-    tag_str = ",".join(tags)
-    field_str = ",".join(fields)
-
-    return f"{measurement},{tag_str} {field_str} {timestamp}"
-
-def _parse_timestamp(time_str: str) -> int:
-    """Parse ISO timestamp string to nanoseconds since epoch."""
-    from datetime import datetime
-
-    # Try parsing with various formats
-    formats = [
-        "%Y-%m-%dT%H:%M:%S.%fZ",
-        "%Y-%m-%dT%H:%M:%SZ",
-        "%Y-%m-%dT%H:%M:%S.%f",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%d %H:%M:%S",
-    ]
-
-    for fmt in formats:
-        try:
-            dt = datetime.strptime(time_str, fmt)
-            return int(dt.timestamp() * 1_000_000_000)
-        except ValueError:
-            continue
-
-    # If all formats fail, return current time as fallback
-    return int(datetime.utcnow().timestamp() * 1_000_000_000)
+    tags = {
+        "symbol": trade["symbol"],
+        "direction": trade["direction"].upper(),
+        "magic_number": trade["magic_number"],
+        "account": account,
+    }
+    fields = (
+        "entry_price", "exit_price", "lot_size",
+        "pnl_usd", "commission_usd", "swap_usd",
+    )
+    tag_text = ",".join(f"{name}={_escape_tag(value)}" for name, value in tags.items())
+    field_text = ",".join(f"{name}={_format_float(trade[name])}" for name in fields)
+    return f"trade,{tag_text} {field_text} {to_epoch_ns(trade['exit_time'])}"
